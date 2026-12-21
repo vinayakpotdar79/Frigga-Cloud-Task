@@ -1,12 +1,21 @@
 # BuildPulse - CI/CD Run Dashboard
 
-![CI](../../actions/workflows/ci.yml/badge.svg)
+[![CI](https://github.com/vinayakpotdar79/Frigga-Cloud-Task/actions/workflows/ci.yml/badge.svg)](https://github.com/vinayakpotdar79/Frigga-Cloud-Task/actions/workflows/ci.yml)
 
 BuildPulse collects GitHub Actions workflow runs through webhooks and turns them into the numbers a team actually asks about: **how often does our pipeline pass, is it getting slower, and which workflow is flaky?**
 
 Built with the MERN stack (MongoDB, Express, React, Node.js) as a full-stack assessment project for Frigga Cloud.
 
-**Live demo:** `<your-deployed-url>` - the login page shows the demo account (`demo@buildpulse.dev` / `Demo@1234`) with a one-click button.
+**Live demo:** https://frigga-cloud-task.vercel.app - the login page shows the demo account (`demo@buildpulse.dev` / `Demo@1234`) with a one-click **Open the demo dashboard** button.
+
+| | |
+| --- | --- |
+| Frontend (Vercel) | https://frigga-cloud-task.vercel.app |
+| API (Render) | https://frigga-cloud-task.onrender.com ([health check](https://frigga-cloud-task.onrender.com/api/health)) |
+| Database | MongoDB Atlas |
+| Source | https://github.com/vinayakpotdar79/Frigga-Cloud-Task |
+
+> The API runs on Render's free tier and sleeps after about 15 minutes without traffic, so the first request after a pause can take 30-60 seconds.
 
 ![Dashboard](docs/screenshots/dashboard.png)
 
