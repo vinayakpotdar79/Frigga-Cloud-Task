@@ -31,9 +31,14 @@ BuildPulse answers those questions with one dashboard per repository.
   - runs and average duration per day (chart),
   - per-workflow breakdown with its own history strip,
   - **flaky workflow detection**,
+  - a **branch filter** that narrows every section of the dashboard to one branch,
   - recent runs table with status / workflow filters and pagination.
 - Validation on every endpoint, one consistent JSON error format, loading / empty / error states in the UI, responsive layout.
 - Seed script with realistic demo data, a script that sends signed fake webhooks, and a GitHub Actions workflow that runs the tests.
+
+The branch dropdown filters the whole dashboard (here: `feature/cart`):
+
+![Branch filter](docs/screenshots/dashboard-branch-filter.png)
 
 | Projects | Login |
 | --- | --- |
@@ -46,7 +51,7 @@ BuildPulse answers those questions with one dashboard per repository.
 | Finished run | `success` or `failure`. Cancelled and "other" (skipped, neutral...) runs are counted in the total but ignored for rates and durations, because they say nothing about pipeline health. |
 | Success rate | `success / (success + failure) * 100` |
 | Average duration | mean of `completed - started` over finished runs |
-| Flaky workflow | the same workflow on the **same commit SHA** has both a successful and a failed run (a re-run fixed it). A workflow that fails every time is *broken*, not flaky, and is not listed. |
+| Flaky workflow | attempts of the **same run** (same `runId`, different attempt) of a workflow have both a failed and a passed result: someone re-ran it and it passed with no code change. A workflow that fails every time is *broken*, not flaky. Two different runs of the same commit (for example a `pull_request` run and a `push` run) are not a re-run and do not count. |
 | Health verdict | 90% and above = Healthy, 75-89% = Needs attention, below 75% = Unhealthy |
 
 ## Tech stack
@@ -234,6 +239,9 @@ All `/api/projects/**` routes need `Authorization: Bearer <token>`. A project th
 | GET | `/api/projects/:id/stats/duration-trend?days=30` | Per-day points for the chart |
 | GET | `/api/projects/:id/stats/workflows?days=30` | Per-workflow breakdown |
 | GET | `/api/projects/:id/stats/flaky?days=30` | Flaky workflows |
+| GET | `/api/projects/:id/stats/branches?days=30` | Branches that have runs in the window (feeds the dropdown) |
+
+`summary`, `duration-trend`, `workflows` and `flaky` also accept an optional `branch` (exact, case-sensitive match, max 200 characters; empty means all branches).
 | POST | `/api/webhooks/github/:projectId` | GitHub webhook (HMAC signature, no JWT) |
 | GET | `/api/health` | Health check |
 
@@ -321,7 +329,7 @@ npm run webhook:test -- <projectId> <secret> <owner/repo> success 2 sha123   # s
 ## Tests
 
 ```bash
-cd backend && npm test      # 49 tests: signature, payload parsing, auth, projects, webhooks, stats
+cd backend && npm test      # 114 tests: signature, payload parsing, auth, projects, webhooks, stats, branch filter
 cd frontend && npm test     # 17 tests: formatters, health helpers, components, login form
 ```
 
@@ -331,10 +339,10 @@ What the backend tests cover: HMAC verification (valid, wrong secret, tampered b
 
 ## Known limitations
 
-- Flakiness is detected at **workflow** level, not job or test level. A workflow that was re-run on the same commit is the only signal used.
+- Flakiness is detected at **workflow** level, not job or test level. A workflow that was re-run (same run, new attempt) and flipped result is the only signal used.
 - Runs that were in progress are not stored; only `completed` events are. Runs that finished before the webhook was added are not imported.
 - The webhook secret is stored in plain text, because the server needs it to recompute the HMAC. Encrypting it at rest would be the next step.
-- The webhook route has no rate limit of its own (it is protected by the signature check).
+- The webhook route is rate limited per client IP (300 requests / 15 minutes). GitHub sends from a small set of shared IPs, so keying the limit by project id would be more accurate.
 - No pagination on the projects list, no password reset, no email verification.
 - The dashboard refreshes on demand (Refresh button), not in real time.
 - Only GitHub Actions is supported.
