@@ -8,7 +8,7 @@ Repositories: vinayakpotdar79/frigga-cloud-task
 - [x] Add branch filter to stats validation, service, controller and routes
 - [x] Backend tests for the branch filter and branches endpoint
 - [x] Add branch param to the stats API client and runs table
-- [ ] Add the branch dropdown to the project dashboard
+- [x] Add the branch dropdown to the project dashboard
 
 ---
 

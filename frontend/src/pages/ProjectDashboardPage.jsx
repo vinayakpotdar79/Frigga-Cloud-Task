@@ -206,7 +206,11 @@ export default function ProjectDashboardPage() {
 
       <section className="sheet">
         <h2 className="sheet-title">Recent runs</h2>
-        <RunsTable projectId={projectId} workflowNames={workflows.data?.map((w) => w.workflow) || []} />
+        <RunsTable
+          projectId={projectId}
+          branch={branch}
+          workflowNames={workflows.data?.map((w) => w.workflow) || []}
+        />
       </section>
     </>
   );

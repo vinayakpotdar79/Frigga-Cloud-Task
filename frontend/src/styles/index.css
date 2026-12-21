@@ -162,6 +162,8 @@ input:focus, select:focus { outline: none; border-color: var(--cobalt); box-shad
 .hero-title { font-size: 1.9rem; font-weight: 700; margin-top: 0.2rem; }
 .hero-repo { color: #9fb2c2; font-family: var(--font-mono); font-size: 0.85rem; margin-top: 0.2rem; }
 .hero-controls { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+.hero-controls select { font-size: 0.85rem; font-weight: 600; padding: 0.5rem 0.7rem; max-width: 14rem; background: transparent; color: #e6edf3; border: 1px solid #3a5166; border-radius: var(--radius); cursor: pointer; }
+.hero-controls select option { color: var(--ink); background: #fff; }
 .segmented { display: inline-flex; border: 1px solid #3a5166; border-radius: var(--radius); overflow: hidden; }
 .segmented button { font: inherit; font-size: 0.85rem; font-weight: 600; border: 0; background: transparent; color: #c5d2de; padding: 0.5rem 0.85rem; cursor: pointer; }
 .segmented button + button { border-left: 1px solid #3a5166; }
