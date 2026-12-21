@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { projectsApi, runsApi, statsApi } from '../api/index.js';
 import useFetch from '../hooks/useFetch.js';
@@ -21,13 +21,28 @@ export default function ProjectDashboardPage() {
   const { projectId } = useParams();
   const [days, setDays] = useState(30);
   const [showSetup, setShowSetup] = useState(false);
+  const [branch, setBranch] = useState(''); // '' = all branches
+
+  // Another project has other branches, so start from "All branches" again.
+  useEffect(() => setBranch(''), [projectId]);
 
   const project = useFetch(() => projectsApi.get(projectId), [projectId]);
-  const summary = useFetch(() => statsApi.summary(projectId, days), [projectId, days]);
-  const trend = useFetch(() => statsApi.trend(projectId, days), [projectId, days]);
-  const workflows = useFetch(() => statsApi.workflows(projectId, days), [projectId, days]);
-  const flaky = useFetch(() => statsApi.flaky(projectId, days), [projectId, days]);
-  const recent = useFetch(() => runsApi.list(projectId, { limit: 100 }), [projectId]);
+  const branches = useFetch(() => statsApi.branches(projectId, days), [projectId, days]);
+  const summary = useFetch(() => statsApi.summary(projectId, days, branch), [projectId, days, branch]);
+  const trend = useFetch(() => statsApi.trend(projectId, days, branch), [projectId, days, branch]);
+  const workflows = useFetch(() => statsApi.workflows(projectId, days, branch), [projectId, days, branch]);
+  const flaky = useFetch(() => statsApi.flaky(projectId, days, branch), [projectId, days, branch]);
+  const recent = useFetch(
+    () => runsApi.list(projectId, { limit: 100, ...(branch && { branch }) }),
+    [projectId, branch]
+  );
+
+  // Keep the selected branch in the list even if it has no runs in a newly chosen range,
+  // otherwise the select would silently jump back to "All branches" while still filtering.
+  const branchOptions = useMemo(() => {
+    const list = branches.data || [];
+    return branch && !list.includes(branch) ? [...list, branch] : list;
+  }, [branches.data, branch]);
 
   // Newest-first list from the API -> oldest-first strips (reads left to right).
   const heroRuns = useMemo(
@@ -58,6 +73,7 @@ export default function ProjectDashboardPage() {
   const s = summary.data;
   const verdict = healthVerdict(s?.successRate);
   const reloadAll = () => {
+    branches.reload();
     summary.reload();
     trend.reload();
     workflows.reload();
@@ -84,6 +100,14 @@ export default function ProjectDashboardPage() {
                 </button>
               ))}
             </div>
+            <select value={branch} onChange={(e) => setBranch(e.target.value)} aria-label="Filter by branch">
+              <option value="">All branches</option>
+              {branchOptions.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
             <button className="btn btn-onDark" onClick={reloadAll}>
               Refresh
             </button>
@@ -103,6 +127,7 @@ export default function ProjectDashboardPage() {
               <div className={`hero-number tone-${verdict.tone}`}>{formatPercent(s.successRate)}</div>
               <p className="hero-caption">
                 of finished runs passed in the last {s.days} days
+                {branch && ` on ${branch}`}
                 {s.successRate != null && ` (${s.success} passed, ${s.failure} failed)`}
               </p>
             </div>
@@ -137,7 +162,17 @@ export default function ProjectDashboardPage() {
         </section>
       )}
 
-      {s && s.totalRuns === 0 && (
+      {s && s.totalRuns === 0 && branch && (
+        <section className="sheet empty-state">
+          <h2 className="sheet-title">No runs on {branch}</h2>
+          <p>
+            Nothing ran on this branch in the last {s.days} days. Pick another branch or choose{' '}
+            <b>All branches</b>.
+          </p>
+        </section>
+      )}
+
+      {s && s.totalRuns === 0 && !branch && (
         <section className="sheet empty-state">
           <h2 className="sheet-title">No runs yet</h2>
           <p>
