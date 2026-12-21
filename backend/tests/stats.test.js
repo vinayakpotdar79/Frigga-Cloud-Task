@@ -76,6 +76,21 @@ describe('GET stats/summary', () => {
     expect((await get('summary?days=0')).status).toBe(400);
     expect((await get('summary?days=abc')).status).toBe(400);
   });
+
+  it('accepts days=365 (the maximum): includes a 300-day-old run, excludes a 400-day-old one', async () => {
+    await addRun({ hours: 1 });
+    await addRun({ hours: 24 * 300 });
+    await addRun({ hours: 24 * 400 });
+
+    const res = await get('summary?days=365');
+    expect(res.status).toBe(200);
+    expect(res.body.days).toBe(365);
+    expect(res.body.totalRuns).toBe(2);
+  });
+
+  it('rejects days just above the maximum', async () => {
+    expect((await get('summary?days=366')).status).toBe(400);
+  });
 });
 
 describe('GET stats/workflows', () => {
@@ -89,6 +104,15 @@ describe('GET stats/workflows', () => {
     expect(workflows.map((w) => w.workflow)).toEqual(['Deploy', 'CI']);
     expect(workflows[0].successRate).toBe(50);
     expect(workflows[1].successRate).toBe(100);
+  });
+
+  it('merges runs of the same workflow name across different commits into one row', async () => {
+    await addRun({ workflowName: 'CI', sha: 'commitA', status: 'success' });
+    await addRun({ workflowName: 'CI', sha: 'commitB', status: 'failure' });
+
+    const { workflows } = (await get('workflows')).body;
+    expect(workflows).toHaveLength(1);
+    expect(workflows[0]).toMatchObject({ workflow: 'CI', runs: 2, successRate: 50 });
   });
 });
 
@@ -129,6 +153,33 @@ describe('GET stats/flaky', () => {
       exampleCommits: ['flaky1'],
     });
     expect(flaky[0].flakyRate).toBeCloseTo(33.3, 1);
+  });
+
+  it('does not call a workflow flaky when it passes on one commit and fails on another', async () => {
+    // Same workflow name, different commits, one outcome each: that is a real regression, not flakiness.
+    await addRun({ workflowName: 'CI', sha: 'commitA', status: 'success' });
+    await addRun({ workflowName: 'CI', sha: 'commitB', status: 'failure' });
+    expect((await get('flaky')).body.flaky).toEqual([]);
+  });
+
+  it('groups several flaky commits of the same workflow name into one entry', async () => {
+    await addRun({ workflowName: 'CI', sha: 'commitA', status: 'failure', attempt: 1, id: 300 });
+    await addRun({ workflowName: 'CI', sha: 'commitA', status: 'success', attempt: 2, id: 300, hours: 5 });
+    await addRun({ workflowName: 'CI', sha: 'commitB', status: 'failure', attempt: 1, id: 301 });
+    await addRun({ workflowName: 'CI', sha: 'commitB', status: 'success', attempt: 2, id: 301, hours: 2 });
+    await addRun({ workflowName: 'CI', sha: 'commitC', status: 'success' });
+
+    const { flaky } = (await get('flaky')).body;
+    expect(flaky).toHaveLength(1);
+    expect(flaky[0]).toMatchObject({ workflow: 'CI', flakyCommits: 2, totalCommits: 3 });
+    expect([...flaky[0].exampleCommits].sort()).toEqual(['commitA', 'commitB']);
+  });
+
+  it('keeps a same-named flaky commit separate from another workflow on the same commit', async () => {
+    // Failure is in "CI", success is in "Lint": different workflows, so neither is flaky.
+    await addRun({ workflowName: 'CI', sha: 'shared', status: 'failure' });
+    await addRun({ workflowName: 'Lint', sha: 'shared', status: 'success' });
+    expect((await get('flaky')).body.flaky).toEqual([]);
   });
 
   it('returns an empty list when nothing is flaky', async () => {

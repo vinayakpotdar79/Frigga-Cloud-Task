@@ -77,6 +77,32 @@ describe('POST /api/webhooks/github/:projectId', () => {
     expect(await Run.countDocuments()).toBe(0);
   });
 
+  it('rejects a signed payload with no head_sha (400) and stores nothing', async () => {
+    // JSON.stringify drops an undefined key, so head_sha is truly absent from the signed body.
+    const res = await sendWebhook(project, workflowRunPayload({ head_sha: undefined }));
+    expect(res.status).toBe(400);
+    expect(res.body.error.message).toMatch(/valid workflow_run/);
+    expect(await Run.countDocuments()).toBe(0);
+  });
+
+  it('returns an empty page, not an error, for a page far beyond the last one', async () => {
+    await sendWebhook(project, workflowRunPayload({ id: 1, head_sha: 'a' }));
+    await sendWebhook(project, workflowRunPayload({ id: 2, head_sha: 'b' }));
+
+    const res = await request(app)
+      .get(`/api/projects/${project._id}/runs?limit=1&page=9999`)
+      .set(authed(token));
+    expect(res.status).toBe(200);
+    expect(res.body.runs).toEqual([]);
+    expect(res.body).toMatchObject({ page: 9999, limit: 1, total: 2, totalPages: 2 });
+  });
+
+  it('rejects page=0 and a limit above 100', async () => {
+    const base = `/api/projects/${project._id}/runs`;
+    expect((await request(app).get(`${base}?page=0`).set(authed(token))).status).toBe(400);
+    expect((await request(app).get(`${base}?limit=101`).set(authed(token))).status).toBe(400);
+  });
+
   it('rate limits the webhook route per client IP, using X-Forwarded-For behind the proxy', async () => {
     const limited = createApp({ webhookLimit: 2 });
     const hit = (ip) =>

@@ -77,6 +77,15 @@ describe('parseWorkflowRun', () => {
   });
 
   it.each([
+    ['missing', undefined],
+    ['null', null],
+    ['an empty string', ''],
+  ])('rejects a payload when head_sha is %s', (_label, value) => {
+    const payload = workflowRunPayload({ head_sha: value });
+    expect(() => parseWorkflowRun(payload)).toThrow(/valid workflow_run/);
+  });
+
+  it.each([
     ['an object', { $gt: 0 }],
     ['a string', '2'],
     ['a float', 1.5],
