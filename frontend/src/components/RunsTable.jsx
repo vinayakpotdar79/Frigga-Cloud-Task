@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { runsApi } from '../api/index.js';
 import useFetch from '../hooks/useFetch.js';
 import StatusBadge from './StatusBadge.jsx';
@@ -8,10 +8,14 @@ import { formatDuration, shortSha, timeAgo } from '../utils/format.js';
 
 const PAGE_SIZE = 10;
 
-export default function RunsTable({ projectId, workflowNames }) {
+// branch comes from the dashboard's branch dropdown ('' = all branches).
+export default function RunsTable({ projectId, workflowNames, branch = '' }) {
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState('');
   const [workflow, setWorkflow] = useState('');
+
+  // A different branch is a different list, so go back to page 1 (status/workflow filters stay).
+  useEffect(() => setPage(1), [branch]);
 
   const { data, loading, error, reload } = useFetch(
     () =>
@@ -20,8 +24,9 @@ export default function RunsTable({ projectId, workflowNames }) {
         limit: PAGE_SIZE,
         ...(status && { status }),
         ...(workflow && { workflow }),
+        ...(branch && { branch }),
       }),
-    [projectId, page, status, workflow]
+    [projectId, page, status, workflow, branch]
   );
 
   // Changing a filter always goes back to page 1.

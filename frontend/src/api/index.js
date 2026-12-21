@@ -19,17 +19,29 @@ export const runsApi = {
     client.get(`/api/projects/${projectId}/runs`, { params }).then((r) => r.data),
 };
 
+// An empty branch means "all branches", so it is left out of the request.
+const statsParams = (days, branch) => ({ days, ...(branch && { branch }) });
+
 export const statsApi = {
-  summary: (projectId, days) =>
-    client.get(`/api/projects/${projectId}/stats/summary`, { params: { days } }).then((r) => r.data),
-  trend: (projectId, days) =>
+  summary: (projectId, days, branch) =>
     client
-      .get(`/api/projects/${projectId}/stats/duration-trend`, { params: { days } })
+      .get(`/api/projects/${projectId}/stats/summary`, { params: statsParams(days, branch) })
+      .then((r) => r.data),
+  trend: (projectId, days, branch) =>
+    client
+      .get(`/api/projects/${projectId}/stats/duration-trend`, { params: statsParams(days, branch) })
       .then((r) => r.data.points),
-  workflows: (projectId, days) =>
+  workflows: (projectId, days, branch) =>
     client
-      .get(`/api/projects/${projectId}/stats/workflows`, { params: { days } })
+      .get(`/api/projects/${projectId}/stats/workflows`, { params: statsParams(days, branch) })
       .then((r) => r.data.workflows),
-  flaky: (projectId, days) =>
-    client.get(`/api/projects/${projectId}/stats/flaky`, { params: { days } }).then((r) => r.data.flaky),
+  flaky: (projectId, days, branch) =>
+    client
+      .get(`/api/projects/${projectId}/stats/flaky`, { params: statsParams(days, branch) })
+      .then((r) => r.data.flaky),
+  // Always lists every branch in the window, so it takes no branch.
+  branches: (projectId, days) =>
+    client
+      .get(`/api/projects/${projectId}/stats/branches`, { params: { days } })
+      .then((r) => r.data.branches),
 };
