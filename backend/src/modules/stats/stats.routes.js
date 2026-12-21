@@ -12,5 +12,6 @@ router.get('/summary', controller.summary);
 router.get('/duration-trend', controller.durationTrend);
 router.get('/workflows', controller.workflows);
 router.get('/flaky', controller.flaky);
+router.get('/branches', controller.branches);
 
 export default router;

@@ -13,9 +13,30 @@ const rate = (success, failure) => {
   return finished === 0 ? null : round((success / finished) * 100);
 };
 
-export async function getSummary(projectId, days) {
+// The one place the filter is built: this project, inside the day window, and optionally on a
+// single branch (exact, case-sensitive match, like the runs API). No branch = every branch.
+const matchRuns = (projectId, days, branch, extra = {}) => ({
+  project: projectId,
+  ...extra,
+  startedAt: { $gte: daysAgo(days) },
+  ...(branch ? { branch } : {}),
+});
+
+// Distinct branches that have runs in the window, for the dashboard dropdown.
+export async function getBranches(projectId, days) {
+  const rows = await Run.aggregate([
+    { $match: matchRuns(projectId, days) },
+    { $group: { _id: '$branch' } },
+  ]);
+  return rows
+    .map((r) => r._id)
+    .filter(Boolean) // runs with no branch recorded
+    .sort((a, b) => a.localeCompare(b));
+}
+
+export async function getSummary(projectId, days, branch) {
   const [row] = await Run.aggregate([
-    { $match: { project: projectId, startedAt: { $gte: daysAgo(days) } } },
+    { $match: matchRuns(projectId, days, branch) },
     {
       $group: {
         _id: null,
@@ -46,15 +67,9 @@ export async function getSummary(projectId, days) {
 }
 
 // One point per day: used for the trend chart.
-export async function getDurationTrend(projectId, days) {
+export async function getDurationTrend(projectId, days, branch) {
   const rows = await Run.aggregate([
-    {
-      $match: {
-        project: projectId,
-        status: { $in: FINISHED },
-        startedAt: { $gte: daysAgo(days) },
-      },
-    },
+    { $match: matchRuns(projectId, days, branch, { status: { $in: FINISHED } }) },
     {
       $group: {
         _id: { $dateToString: { format: '%Y-%m-%d', date: '$startedAt' } },
@@ -77,15 +92,9 @@ export async function getDurationTrend(projectId, days) {
 }
 
 // Per-workflow breakdown, worst success rate first.
-export async function getWorkflowStats(projectId, days) {
+export async function getWorkflowStats(projectId, days, branch) {
   const rows = await Run.aggregate([
-    {
-      $match: {
-        project: projectId,
-        status: { $in: FINISHED },
-        startedAt: { $gte: daysAgo(days) },
-      },
-    },
+    { $match: matchRuns(projectId, days, branch, { status: { $in: FINISHED } }) },
     {
       $group: {
         _id: '$workflowName',
@@ -114,15 +123,10 @@ export async function getWorkflowStats(projectId, days) {
 // Flaky = attempts of the SAME run (same runId) of a workflow on a commit have BOTH a success and
 // a failure: someone re-ran it and it passed with no code change. Two different runs of the same
 // commit (e.g. a pull_request run and a push run) are not a re-run, so they do not count.
-export async function getFlakyWorkflows(projectId, days) {
+export async function getFlakyWorkflows(projectId, days, branch) {
+  const finishedMatch = matchRuns(projectId, days, branch, { status: { $in: FINISHED } });
   const rows = await Run.aggregate([
-    {
-      $match: {
-        project: projectId,
-        status: { $in: FINISHED },
-        startedAt: { $gte: daysAgo(days) },
-      },
-    },
+    { $match: finishedMatch },
     {
       $group: {
         _id: { workflow: '$workflowName', sha: '$commitSha', runId: '$runId' },
@@ -153,13 +157,7 @@ export async function getFlakyWorkflows(projectId, days) {
 
   // Total commits per workflow, so we can show a flaky percentage.
   const totals = await Run.aggregate([
-    {
-      $match: {
-        project: projectId,
-        status: { $in: FINISHED },
-        startedAt: { $gte: daysAgo(days) },
-      },
-    },
+    { $match: finishedMatch },
     { $group: { _id: { workflow: '$workflowName', sha: '$commitSha' } } },
     { $group: { _id: '$_id.workflow', commits: { $sum: 1 } } },
   ]);

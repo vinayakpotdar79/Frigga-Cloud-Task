@@ -26,13 +26,14 @@ const hoursAgo = (h) => new Date(Date.now() - h * 3600 * 1000);
 
 // Insert runs directly so the tests do not depend on the webhook path.
 let nextId = 1;
-function addRun({ workflowName = 'CI', status = 'success', sha = 'sha1', attempt = 1, durationSec = 60, hours = 1, id }) {
+function addRun({ workflowName = 'CI', status = 'success', sha = 'sha1', attempt = 1, durationSec = 60, hours = 1, id, branch }) {
   const startedAt = hoursAgo(hours);
   return Run.create({
     project: project._id,
     runId: id ?? nextId++,
     runAttempt: attempt,
     workflowName,
+    branch, // undefined -> the schema default, an empty branch
     commitSha: sha,
     status,
     conclusion: status,
@@ -227,6 +228,166 @@ describe('GET stats/flaky', () => {
   it('returns an empty list when nothing is flaky', async () => {
     await addRun({ sha: 'x', status: 'success' });
     expect((await get('flaky')).body.flaky).toEqual([]);
+  });
+});
+
+describe('branch filter', () => {
+  const branchQuery = (name) => `branch=${encodeURIComponent(name)}`;
+
+  // main: 2 passed, 1 failed (CI). feature/cart: 1 failed (Deploy), plus one flaky CI commit.
+  async function seedTwoBranches() {
+    await addRun({ branch: 'main', workflowName: 'CI', status: 'success', durationSec: 100, sha: 'm1' });
+    await addRun({ branch: 'main', workflowName: 'CI', status: 'success', durationSec: 200, sha: 'm2' });
+    await addRun({ branch: 'main', workflowName: 'CI', status: 'failure', durationSec: 300, sha: 'm3' });
+    await addRun({ branch: 'feature/cart', workflowName: 'Deploy', status: 'failure', durationSec: 1000, sha: 'f1' });
+    await addRun({ branch: 'feature/cart', workflowName: 'CI', status: 'failure', attempt: 1, id: 900, sha: 'f2' });
+    await addRun({ branch: 'feature/cart', workflowName: 'CI', status: 'success', attempt: 2, id: 900, sha: 'f2' });
+  }
+
+  it('summary counts only the requested branch', async () => {
+    await seedTwoBranches();
+
+    const main = (await get(`summary?${branchQuery('main')}`)).body;
+    expect(main).toMatchObject({ totalRuns: 3, success: 2, failure: 1, avgDurationSec: 200 });
+    expect(main.successRate).toBeCloseTo(66.7, 1);
+
+    const feature = (await get(`summary?${branchQuery('feature/cart')}`)).body;
+    expect(feature).toMatchObject({ totalRuns: 3, success: 1, failure: 2 });
+  });
+
+  it('without a branch every branch is counted, and an empty branch= means the same', async () => {
+    await seedTwoBranches();
+    expect((await get('summary')).body.totalRuns).toBe(6);
+    expect((await get('summary?branch=')).body.totalRuns).toBe(6);
+    expect((await get('summary?branch=%20%20')).body.totalRuns).toBe(6);
+  });
+
+  it('an unknown branch gives zeros and empty lists, not an error', async () => {
+    await seedTwoBranches();
+    const q = branchQuery('does-not-exist');
+
+    const summary = await get(`summary?${q}`);
+    expect(summary.status).toBe(200);
+    expect(summary.body).toMatchObject({ totalRuns: 0, successRate: null, avgDurationSec: null });
+    expect((await get(`duration-trend?${q}`)).body.points).toEqual([]);
+    expect((await get(`workflows?${q}`)).body.workflows).toEqual([]);
+    expect((await get(`flaky?${q}`)).body.flaky).toEqual([]);
+  });
+
+  it('matches the branch name exactly (case-sensitive, no partial match)', async () => {
+    await seedTwoBranches();
+    expect((await get(`summary?${branchQuery('Main')}`)).body.totalRuns).toBe(0);
+    expect((await get(`summary?${branchQuery('feature')}`)).body.totalRuns).toBe(0);
+  });
+
+  it('duration-trend only includes the requested branch', async () => {
+    await seedTwoBranches();
+    const { points } = (await get(`duration-trend?${branchQuery('main')}`)).body;
+    expect(points.reduce((sum, p) => sum + p.runs, 0)).toBe(3);
+    const all = (await get('duration-trend')).body.points;
+    expect(all.reduce((sum, p) => sum + p.runs, 0)).toBe(6);
+  });
+
+  it('workflows only lists workflows that ran on the requested branch', async () => {
+    await seedTwoBranches();
+    const main = (await get(`workflows?${branchQuery('main')}`)).body.workflows;
+    expect(main.map((w) => w.workflow)).toEqual(['CI']);
+    expect(main[0].runs).toBe(3);
+
+    const feature = (await get(`workflows?${branchQuery('feature/cart')}`)).body.workflows;
+    expect(feature.map((w) => w.workflow).sort()).toEqual(['CI', 'Deploy']);
+  });
+
+  it('flaky only reports re-runs that happened on the requested branch', async () => {
+    await seedTwoBranches();
+    const onFeature = (await get(`flaky?${branchQuery('feature/cart')}`)).body.flaky;
+    expect(onFeature).toHaveLength(1);
+    expect(onFeature[0]).toMatchObject({ workflow: 'CI', flakyCommits: 1, totalCommits: 1, exampleCommits: ['f2'] });
+
+    expect((await get(`flaky?${branchQuery('main')}`)).body.flaky).toEqual([]);
+  });
+
+  it('flaky percentages use only the branch, so flakyCommits never exceeds totalCommits', async () => {
+    await seedTwoBranches();
+    // A busy main branch must not dilute the feature branch percentage.
+    for (let i = 0; i < 5; i++) await addRun({ branch: 'main', workflowName: 'CI', sha: `busy${i}` });
+
+    const { flaky } = (await get(`flaky?${branchQuery('feature/cart')}`)).body;
+    expect(flaky[0].flakyRate).toBe(100);
+    expect(flaky[0].flakyCommits).toBeLessThanOrEqual(flaky[0].totalCommits);
+  });
+
+  it('works together with days', async () => {
+    await addRun({ branch: 'main', hours: 1 });
+    await addRun({ branch: 'main', hours: 24 * 10 });
+    expect((await get(`summary?days=7&${branchQuery('main')}`)).body.totalRuns).toBe(1);
+    expect((await get(`summary?days=30&${branchQuery('main')}`)).body.totalRuns).toBe(2);
+  });
+
+  it('rejects a branch name longer than 200 characters, accepts exactly 200', async () => {
+    expect((await get(`summary?branch=${'a'.repeat(201)}`)).status).toBe(400);
+    expect((await get(`summary?branch=${'a'.repeat(200)}`)).status).toBe(200);
+  });
+});
+
+describe('GET stats/branches', () => {
+  it('lists distinct branches, sorted, without the empty branch', async () => {
+    await addRun({ branch: 'main' });
+    await addRun({ branch: 'main' });
+    await addRun({ branch: 'feature/login' });
+    await addRun({ branch: 'develop' });
+    await addRun({}); // no branch recorded
+
+    const res = await get('branches');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ days: 30, branches: ['develop', 'feature/login', 'main'] });
+  });
+
+  it('returns an empty list when there are no runs', async () => {
+    expect((await get('branches')).body.branches).toEqual([]);
+  });
+
+  it('only lists branches with runs inside the days window', async () => {
+    await addRun({ branch: 'main', hours: 1 });
+    await addRun({ branch: 'old-branch', hours: 24 * 20 });
+    expect((await get('branches?days=7')).body.branches).toEqual(['main']);
+    expect((await get('branches?days=30')).body.branches).toEqual(['main', 'old-branch']);
+  });
+
+  it('ignores a branch query parameter, because it lists all branches', async () => {
+    await addRun({ branch: 'main' });
+    await addRun({ branch: 'develop' });
+    expect((await get('branches?branch=main')).body.branches).toEqual(['develop', 'main']);
+  });
+
+  it('rejects an invalid days value', async () => {
+    expect((await get('branches?days=0')).status).toBe(400);
+    expect((await get('branches?days=366')).status).toBe(400);
+  });
+
+  it("does not leak another project's branches", async () => {
+    const other = await createProject(token, { name: 'Other', repoFullName: 'acme/other' });
+    await Run.create({
+      project: other._id,
+      runId: 7777,
+      runAttempt: 1,
+      workflowName: 'CI',
+      branch: 'secret-branch',
+      commitSha: 'zzz',
+      status: 'success',
+      startedAt: new Date(),
+      completedAt: new Date(),
+      durationSec: 10,
+    });
+    await addRun({ branch: 'main' });
+    expect((await get('branches')).body.branches).toEqual(['main']);
+  });
+
+  it("is not readable by another user (404) or without a token (401)", async () => {
+    const bob = await registerUser({ email: 'bob@example.com' });
+    const url = `/api/projects/${project._id}/stats/branches`;
+    expect((await request(app).get(url).set(authed(bob.token))).status).toBe(404);
+    expect((await request(app).get(url)).status).toBe(401);
   });
 });
 
