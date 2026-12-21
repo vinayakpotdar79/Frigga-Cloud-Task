@@ -1,0 +1,169 @@
+import { Run } from '../runs/run.model.js';
+
+// Definitions used everywhere (documented in the README):
+//  - "finished" runs = success or failure. Cancelled/other runs say nothing about health.
+//  - success rate    = success / (success + failure) * 100
+//  - avg duration    = mean durationSec of finished runs
+const FINISHED = ['success', 'failure'];
+
+const daysAgo = (days) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+const round = (n, digits = 1) => (n == null ? null : Number(n.toFixed(digits)));
+const rate = (success, failure) => {
+  const finished = success + failure;
+  return finished === 0 ? null : round((success / finished) * 100);
+};
+
+export async function getSummary(projectId, days) {
+  const [row] = await Run.aggregate([
+    { $match: { project: projectId, startedAt: { $gte: daysAgo(days) } } },
+    {
+      $group: {
+        _id: null,
+        totalRuns: { $sum: 1 },
+        success: { $sum: { $cond: [{ $eq: ['$status', 'success'] }, 1, 0] } },
+        failure: { $sum: { $cond: [{ $eq: ['$status', 'failure'] }, 1, 0] } },
+        cancelled: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } },
+        // $avg ignores null, so non-finished runs drop out of the average.
+        avgDurationSec: {
+          $avg: { $cond: [{ $in: ['$status', FINISHED] }, '$durationSec', null] },
+        },
+      },
+    },
+  ]);
+
+  const r = row || { totalRuns: 0, success: 0, failure: 0, cancelled: 0, avgDurationSec: null };
+  return {
+    days,
+    totalRuns: r.totalRuns,
+    success: r.success,
+    failure: r.failure,
+    cancelled: r.cancelled,
+    successRate: rate(r.success, r.failure),
+    avgDurationSec: round(r.avgDurationSec, 0),
+  };
+}
+
+// One point per day: used for the trend chart.
+export async function getDurationTrend(projectId, days) {
+  const rows = await Run.aggregate([
+    {
+      $match: {
+        project: projectId,
+        status: { $in: FINISHED },
+        startedAt: { $gte: daysAgo(days) },
+      },
+    },
+    {
+      $group: {
+        _id: { $dateToString: { format: '%Y-%m-%d', date: '$startedAt' } },
+        runs: { $sum: 1 },
+        success: { $sum: { $cond: [{ $eq: ['$status', 'success'] }, 1, 0] } },
+        failure: { $sum: { $cond: [{ $eq: ['$status', 'failure'] }, 1, 0] } },
+        avgDurationSec: { $avg: '$durationSec' },
+      },
+    },
+    { $sort: { _id: 1 } },
+  ]);
+
+  return rows.map((r) => ({
+    date: r._id,
+    runs: r.runs,
+    success: r.success,
+    failure: r.failure,
+    avgDurationSec: round(r.avgDurationSec, 0),
+  }));
+}
+
+// Per-workflow breakdown, worst success rate first.
+export async function getWorkflowStats(projectId, days) {
+  const rows = await Run.aggregate([
+    {
+      $match: {
+        project: projectId,
+        status: { $in: FINISHED },
+        startedAt: { $gte: daysAgo(days) },
+      },
+    },
+    {
+      $group: {
+        _id: '$workflowName',
+        runs: { $sum: 1 },
+        success: { $sum: { $cond: [{ $eq: ['$status', 'success'] }, 1, 0] } },
+        failure: { $sum: { $cond: [{ $eq: ['$status', 'failure'] }, 1, 0] } },
+        avgDurationSec: { $avg: '$durationSec' },
+        lastRunAt: { $max: '$startedAt' },
+      },
+    },
+  ]);
+
+  return rows
+    .map((r) => ({
+      workflow: r._id,
+      runs: r.runs,
+      success: r.success,
+      failure: r.failure,
+      successRate: rate(r.success, r.failure),
+      avgDurationSec: round(r.avgDurationSec, 0),
+      lastRunAt: r.lastRunAt,
+    }))
+    .sort((a, b) => a.successRate - b.successRate);
+}
+
+// Flaky = the same workflow on the same commit has BOTH a success and a failure
+// (typically someone re-ran it and it passed with no code change).
+export async function getFlakyWorkflows(projectId, days) {
+  const rows = await Run.aggregate([
+    {
+      $match: {
+        project: projectId,
+        status: { $in: FINISHED },
+        startedAt: { $gte: daysAgo(days) },
+      },
+    },
+    {
+      $group: {
+        _id: { workflow: '$workflowName', sha: '$commitSha' },
+        outcomes: { $addToSet: '$status' },
+        attempts: { $sum: 1 },
+        lastRunAt: { $max: '$startedAt' },
+      },
+    },
+    { $match: { outcomes: { $all: FINISHED } } },
+    { $sort: { lastRunAt: -1 } },
+    {
+      $group: {
+        _id: '$_id.workflow',
+        flakyCommits: { $sum: 1 },
+        exampleCommits: { $push: '$_id.sha' },
+        lastSeenAt: { $max: '$lastRunAt' },
+      },
+    },
+    { $sort: { flakyCommits: -1, lastSeenAt: -1 } },
+  ]);
+
+  // Total commits per workflow, so we can show a flaky percentage.
+  const totals = await Run.aggregate([
+    {
+      $match: {
+        project: projectId,
+        status: { $in: FINISHED },
+        startedAt: { $gte: daysAgo(days) },
+      },
+    },
+    { $group: { _id: { workflow: '$workflowName', sha: '$commitSha' } } },
+    { $group: { _id: '$_id.workflow', commits: { $sum: 1 } } },
+  ]);
+  const totalByWorkflow = new Map(totals.map((t) => [t._id, t.commits]));
+
+  return rows.map((r) => {
+    const commits = totalByWorkflow.get(r._id) || r.flakyCommits;
+    return {
+      workflow: r._id,
+      flakyCommits: r.flakyCommits,
+      totalCommits: commits,
+      flakyRate: round((r.flakyCommits / commits) * 100),
+      exampleCommits: r.exampleCommits.slice(0, 3),
+      lastSeenAt: r.lastSeenAt,
+    };
+  });
+}
