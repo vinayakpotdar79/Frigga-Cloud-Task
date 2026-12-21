@@ -1,0 +1,156 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import request from 'supertest';
+import {
+  app,
+  startDb,
+  stopDb,
+  clearDb,
+  registerUser,
+  authed,
+  createProject,
+} from './helpers.js';
+import { Run } from '../src/modules/runs/run.model.js';
+
+let token;
+let project;
+
+beforeAll(startDb);
+afterAll(stopDb);
+beforeEach(async () => {
+  await clearDb();
+  ({ token } = await registerUser());
+  project = await createProject(token);
+});
+
+const hoursAgo = (h) => new Date(Date.now() - h * 3600 * 1000);
+
+// Insert runs directly so the tests do not depend on the webhook path.
+let nextId = 1;
+function addRun({ workflowName = 'CI', status = 'success', sha = 'sha1', attempt = 1, durationSec = 60, hours = 1, id }) {
+  const startedAt = hoursAgo(hours);
+  return Run.create({
+    project: project._id,
+    runId: id ?? nextId++,
+    runAttempt: attempt,
+    workflowName,
+    commitSha: sha,
+    status,
+    conclusion: status,
+    startedAt,
+    completedAt: new Date(startedAt.getTime() + durationSec * 1000),
+    durationSec,
+  });
+}
+
+const get = (path) => request(app).get(`/api/projects/${project._id}/stats/${path}`).set(authed(token));
+
+describe('GET stats/summary', () => {
+  it('returns zeros and null rate when there are no runs', async () => {
+    const res = await get('summary');
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ totalRuns: 0, successRate: null, avgDurationSec: null });
+  });
+
+  it('computes success rate and average duration, ignoring cancelled runs', async () => {
+    await addRun({ status: 'success', durationSec: 100 });
+    await addRun({ status: 'success', durationSec: 200 });
+    await addRun({ status: 'success', durationSec: 300 });
+    await addRun({ status: 'failure', durationSec: 400 });
+    await addRun({ status: 'cancelled', durationSec: 9999 });
+
+    const res = await get('summary');
+    expect(res.body.totalRuns).toBe(5);
+    expect(res.body.cancelled).toBe(1);
+    expect(res.body.successRate).toBe(75); // 3 / (3 + 1)
+    expect(res.body.avgDurationSec).toBe(250); // (100+200+300+400)/4, cancelled excluded
+  });
+
+  it('respects the days window', async () => {
+    await addRun({ hours: 1 });
+    await addRun({ hours: 24 * 10 }); // 10 days old
+    expect((await get('summary?days=7')).body.totalRuns).toBe(1);
+    expect((await get('summary?days=30')).body.totalRuns).toBe(2);
+  });
+
+  it('rejects an invalid days value', async () => {
+    expect((await get('summary?days=0')).status).toBe(400);
+    expect((await get('summary?days=abc')).status).toBe(400);
+  });
+});
+
+describe('GET stats/workflows', () => {
+  it('breaks stats down per workflow, worst success rate first', async () => {
+    await addRun({ workflowName: 'CI', status: 'success' });
+    await addRun({ workflowName: 'CI', status: 'success' });
+    await addRun({ workflowName: 'Deploy', status: 'failure' });
+    await addRun({ workflowName: 'Deploy', status: 'success' });
+
+    const { workflows } = (await get('workflows')).body;
+    expect(workflows.map((w) => w.workflow)).toEqual(['Deploy', 'CI']);
+    expect(workflows[0].successRate).toBe(50);
+    expect(workflows[1].successRate).toBe(100);
+  });
+});
+
+describe('GET stats/duration-trend', () => {
+  it('groups finished runs by day', async () => {
+    await addRun({ hours: 1, durationSec: 100 });
+    await addRun({ hours: 2, durationSec: 300 });
+    await addRun({ hours: 24 * 3, durationSec: 50 });
+
+    const { points } = (await get('duration-trend')).body;
+    expect(points.length).toBeGreaterThanOrEqual(2);
+    const total = points.reduce((sum, p) => sum + p.runs, 0);
+    expect(total).toBe(3);
+    // sorted ascending by date
+    const dates = points.map((p) => p.date);
+    expect([...dates].sort()).toEqual(dates);
+  });
+});
+
+describe('GET stats/flaky', () => {
+  it('flags a workflow that both failed and passed on the same commit', async () => {
+    // Flaky: attempt 1 failed, attempt 2 passed, same commit
+    await addRun({ workflowName: 'CI', sha: 'flaky1', status: 'failure', attempt: 1, id: 100 });
+    await addRun({ workflowName: 'CI', sha: 'flaky1', status: 'success', attempt: 2, id: 100 });
+    // Healthy commits
+    await addRun({ workflowName: 'CI', sha: 'ok1', status: 'success' });
+    await addRun({ workflowName: 'CI', sha: 'ok2', status: 'success' });
+    // Consistently failing is broken, NOT flaky
+    await addRun({ workflowName: 'Lint', sha: 'bad1', status: 'failure', attempt: 1, id: 200 });
+    await addRun({ workflowName: 'Lint', sha: 'bad1', status: 'failure', attempt: 2, id: 200 });
+
+    const { flaky } = (await get('flaky')).body;
+    expect(flaky).toHaveLength(1);
+    expect(flaky[0]).toMatchObject({
+      workflow: 'CI',
+      flakyCommits: 1,
+      totalCommits: 3,
+      exampleCommits: ['flaky1'],
+    });
+    expect(flaky[0].flakyRate).toBeCloseTo(33.3, 1);
+  });
+
+  it('returns an empty list when nothing is flaky', async () => {
+    await addRun({ sha: 'x', status: 'success' });
+    expect((await get('flaky')).body.flaky).toEqual([]);
+  });
+});
+
+describe('stats isolation', () => {
+  it("does not leak another project's runs", async () => {
+    const other = await createProject(token, { name: 'Other', repoFullName: 'acme/other' });
+    await Run.create({
+      project: other._id,
+      runId: 9999,
+      runAttempt: 1,
+      workflowName: 'CI',
+      commitSha: 'zzz',
+      status: 'success',
+      startedAt: new Date(),
+      completedAt: new Date(),
+      durationSec: 10,
+    });
+    expect((await get('summary')).body.totalRuns).toBe(0);
+  });
+});

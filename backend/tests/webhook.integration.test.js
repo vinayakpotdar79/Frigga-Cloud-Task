@@ -1,0 +1,103 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import request from 'supertest';
+import {
+  app,
+  startDb,
+  stopDb,
+  clearDb,
+  registerUser,
+  authed,
+  createProject,
+  sendWebhook,
+  workflowRunPayload,
+} from './helpers.js';
+import { Run } from '../src/modules/runs/run.model.js';
+
+let token;
+let project;
+
+beforeAll(startDb);
+afterAll(stopDb);
+beforeEach(async () => {
+  await clearDb();
+  ({ token } = await registerUser());
+  project = await createProject(token);
+});
+
+describe('POST /api/webhooks/github/:projectId', () => {
+  it('stores a completed run', async () => {
+    const res = await sendWebhook(project, workflowRunPayload());
+    expect(res.status).toBe(201);
+
+    const run = await Run.findOne({ project: project._id });
+    expect(run.status).toBe('success');
+    expect(run.durationSec).toBe(150);
+  });
+
+  it('rejects a bad signature with 401 and stores nothing', async () => {
+    const res = await sendWebhook(project, workflowRunPayload(), { secret: 'wrong' });
+    expect(res.status).toBe(401);
+    expect(await Run.countDocuments()).toBe(0);
+  });
+
+  it('is idempotent: delivering the same run twice stores one document', async () => {
+    await sendWebhook(project, workflowRunPayload());
+    await sendWebhook(project, workflowRunPayload());
+    expect(await Run.countDocuments()).toBe(1);
+  });
+
+  it('keeps re-run attempts as separate documents', async () => {
+    await sendWebhook(project, workflowRunPayload({ conclusion: 'failure', run_attempt: 1 }));
+    await sendWebhook(project, workflowRunPayload({ conclusion: 'success', run_attempt: 2 }));
+    expect(await Run.countDocuments()).toBe(2);
+  });
+
+  it('answers ping events', async () => {
+    const res = await sendWebhook(project, { zen: 'hi' }, { event: 'ping' });
+    expect(res.status).toBe(200);
+  });
+
+  it('ignores other events and non-completed actions with 202', async () => {
+    const push = await sendWebhook(project, { ref: 'main' }, { event: 'push' });
+    expect(push.status).toBe(202);
+    const requested = await sendWebhook(project, workflowRunPayload({ action: 'requested' }));
+    expect(requested.status).toBe(202);
+    expect(await Run.countDocuments()).toBe(0);
+  });
+
+  it('rejects a payload from a different repository', async () => {
+    const res = await sendWebhook(project, workflowRunPayload({ repo: 'evil/other' }));
+    expect(res.status).toBe(400);
+  });
+
+  it('returns 404 for an unknown project id', async () => {
+    const res = await request(app)
+      .post('/api/webhooks/github/64b000000000000000000000')
+      .set('X-GitHub-Event', 'ping')
+      .send({});
+    expect(res.status).toBe(404);
+  });
+
+  it('shows ingested runs through the runs API with filters and pagination', async () => {
+    await sendWebhook(project, workflowRunPayload({ id: 1, head_sha: 'a' }));
+    await sendWebhook(project, workflowRunPayload({ id: 2, head_sha: 'b', conclusion: 'failure' }));
+    await sendWebhook(project, workflowRunPayload({ id: 3, head_sha: 'c' }));
+
+    const all = await request(app)
+      .get(`/api/projects/${project._id}/runs?limit=2`)
+      .set(authed(token));
+    expect(all.body.runs).toHaveLength(2);
+    expect(all.body.total).toBe(3);
+    expect(all.body.totalPages).toBe(2);
+
+    const failed = await request(app)
+      .get(`/api/projects/${project._id}/runs?status=failure`)
+      .set(authed(token));
+    expect(failed.body.runs).toHaveLength(1);
+
+    const bad = await request(app)
+      .get(`/api/projects/${project._id}/runs?status=banana`)
+      .set(authed(token));
+    expect(bad.status).toBe(400);
+  });
+});
