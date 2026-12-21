@@ -20,8 +20,22 @@ export function normaliseStatus(conclusion) {
 // Pure function (no DB, no HTTP), so it is easy to unit test.
 export function parseWorkflowRun(payload) {
   const run = payload?.workflow_run;
-  if (!run || typeof run.id !== 'number' || !run.head_sha || !run.name) {
+  if (
+    !run ||
+    !Number.isInteger(run.id) ||
+    typeof run.head_sha !== 'string' ||
+    !run.head_sha ||
+    typeof run.name !== 'string' ||
+    !run.name
+  ) {
     throw ApiError.badRequest('Payload is not a valid workflow_run event');
+  }
+
+  // Missing means first attempt. Anything present must be a real attempt number, because
+  // it ends up in a database filter.
+  const runAttempt = run.run_attempt ?? 1;
+  if (!Number.isInteger(runAttempt) || runAttempt < 1) {
+    throw ApiError.badRequest('Payload has an invalid run_attempt');
   }
 
   const startedAt = new Date(run.run_started_at || run.created_at);
@@ -34,7 +48,7 @@ export function parseWorkflowRun(payload) {
 
   return {
     runId: run.id,
-    runAttempt: run.run_attempt || 1,
+    runAttempt,
     workflowName: run.name,
     branch: run.head_branch || '',
     commitSha: run.head_sha,

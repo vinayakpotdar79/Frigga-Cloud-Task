@@ -65,6 +65,34 @@ describe('parseWorkflowRun', () => {
     expect(() => parseWorkflowRun(payload)).toThrow(/timestamps/);
   });
 
+  it.each([
+    ['id is a string', { id: '1001' }],
+    ['id is a float', { id: 10.5 }],
+    ['name is an object', { name: { $ne: null } }],
+    ['name is a number', { name: 7 }],
+    ['head_sha is an object', { head_sha: { $gt: '' } }],
+    ['head_sha is a number', { head_sha: 123 }],
+  ])('rejects a payload when %s', (_label, override) => {
+    expect(() => parseWorkflowRun(workflowRunPayload(override))).toThrow(/valid workflow_run/);
+  });
+
+  it.each([
+    ['an object', { $gt: 0 }],
+    ['a string', '2'],
+    ['a float', 1.5],
+    ['zero', 0],
+    ['negative', -1],
+  ])('rejects run_attempt that is %s', (_label, value) => {
+    expect(() => parseWorkflowRun(workflowRunPayload({ run_attempt: value }))).toThrow(
+      /run_attempt/
+    );
+  });
+
+  it('defaults a missing run_attempt to 1 and keeps a valid one', () => {
+    expect(parseWorkflowRun(workflowRunPayload({ run_attempt: undefined })).runAttempt).toBe(1);
+    expect(parseWorkflowRun(workflowRunPayload({ run_attempt: 3 })).runAttempt).toBe(3);
+  });
+
   it('never returns a negative duration', () => {
     const payload = workflowRunPayload({
       run_started_at: '2026-01-10T10:05:00Z',

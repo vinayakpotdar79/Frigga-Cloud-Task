@@ -11,6 +11,7 @@ import {
   sendWebhook,
   workflowRunPayload,
 } from './helpers.js';
+import { createApp } from '../src/app.js';
 import { Run } from '../src/modules/runs/run.model.js';
 
 let token;
@@ -68,6 +69,30 @@ describe('POST /api/webhooks/github/:projectId', () => {
   it('rejects a payload from a different repository', async () => {
     const res = await sendWebhook(project, workflowRunPayload({ repo: 'evil/other' }));
     expect(res.status).toBe(400);
+  });
+
+  it('rejects a signed payload with a non-integer run_attempt (400) and stores nothing', async () => {
+    const res = await sendWebhook(project, workflowRunPayload({ run_attempt: { $gt: 0 } }));
+    expect(res.status).toBe(400);
+    expect(await Run.countDocuments()).toBe(0);
+  });
+
+  it('rate limits the webhook route per client IP, using X-Forwarded-For behind the proxy', async () => {
+    const limited = createApp({ webhookLimit: 2 });
+    const hit = (ip) =>
+      request(limited)
+        .post('/api/webhooks/github/64b000000000000000000000')
+        .set('X-Forwarded-For', ip)
+        .set('X-GitHub-Event', 'ping')
+        .send({});
+
+    expect((await hit('203.0.113.1')).status).toBe(404);
+    expect((await hit('203.0.113.1')).status).toBe(404);
+    const blocked = await hit('203.0.113.1');
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error.message).toMatch(/Too many webhook requests/);
+    // A different client IP has its own bucket, proving trust proxy is in effect.
+    expect((await hit('203.0.113.2')).status).toBe(404);
   });
 
   it('returns 404 for an unknown project id', async () => {

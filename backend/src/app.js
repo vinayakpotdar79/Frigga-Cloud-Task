@@ -9,8 +9,12 @@ import authRoutes from './modules/auth/auth.routes.js';
 import projectRoutes from './modules/projects/project.routes.js';
 import webhookRoutes from './modules/webhooks/webhook.routes.js';
 
-export function createApp() {
+// webhookLimit is overridable so tests can hit the limit without sending hundreds of requests.
+export function createApp({ webhookLimit } = {}) {
   const app = express();
+
+  // One reverse proxy (Render) sits in front: trust its X-Forwarded-For so rate limits see client IPs.
+  app.set('trust proxy', 1);
 
   app.use(helmet());
   app.use(cors({ origin: env.clientUrl }));
@@ -36,9 +40,18 @@ export function createApp() {
     legacyHeaders: false,
     message: { error: { message: 'Too many attempts, try again later' } },
   });
+  // Webhooks are unauthenticated and each one costs a DB lookup before the signature check.
+  // Looser than the auth limiter because a busy repo legitimately sends many deliveries.
+  const webhookLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: webhookLimit ?? (env.nodeEnv === 'test' ? 1000 : 300),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: { message: 'Too many webhook requests, try again later' } },
+  });
   app.use('/api/auth', authLimiter, authRoutes);
   app.use('/api/projects', projectRoutes);
-  app.use('/api/webhooks', webhookRoutes);
+  app.use('/api/webhooks', webhookLimiter, webhookRoutes);
 
   app.use(notFound);
   app.use(errorHandler);

@@ -96,4 +96,13 @@ describe('demo account', () => {
     const list = await request(app).get('/api/projects').set(authed(token));
     expect(list.body.projects).toHaveLength(1);
   });
+
+  it('never gets the webhook secret back on the detail route', async () => {
+    const { token } = await registerUser({ email: 'demo@buildpulse.dev' });
+    const project = await createProject(token);
+    const res = await request(app).get(`/api/projects/${project._id}`).set(authed(token));
+    expect(res.status).toBe(200);
+    expect(res.body.project.name).toBe('Demo');
+    expect(res.body.project.webhookSecret).toBeUndefined();
+  });
 });

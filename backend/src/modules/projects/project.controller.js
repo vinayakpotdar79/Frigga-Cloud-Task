@@ -13,9 +13,10 @@ export async function list(req, res) {
 }
 
 // Owner can read the webhook secret again, because they must paste it into GitHub.
+// Except the shared public demo account: anyone can log in as it, so it never gets the secret back.
 export async function getOne(req, res) {
   const project = await projectService.getOwnedProject(req.params.projectId, req.user._id, {
-    withSecret: true,
+    withSecret: req.user.email !== env.demoEmail,
   });
   res.json({ project });
 }
