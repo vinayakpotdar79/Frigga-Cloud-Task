@@ -38,6 +38,8 @@ export async function getSummary(projectId, days) {
     success: r.success,
     failure: r.failure,
     cancelled: r.cancelled,
+    // Skipped, neutral, stale... so success + failure + cancelled + other === totalRuns.
+    other: r.totalRuns - r.success - r.failure - r.cancelled,
     successRate: rate(r.success, r.failure),
     avgDurationSec: round(r.avgDurationSec, 0),
   };
@@ -109,8 +111,9 @@ export async function getWorkflowStats(projectId, days) {
     .sort((a, b) => a.successRate - b.successRate);
 }
 
-// Flaky = the same workflow on the same commit has BOTH a success and a failure
-// (typically someone re-ran it and it passed with no code change).
+// Flaky = attempts of the SAME run (same runId) of a workflow on a commit have BOTH a success and
+// a failure: someone re-ran it and it passed with no code change. Two different runs of the same
+// commit (e.g. a pull_request run and a push run) are not a re-run, so they do not count.
 export async function getFlakyWorkflows(projectId, days) {
   const rows = await Run.aggregate([
     {
@@ -122,13 +125,20 @@ export async function getFlakyWorkflows(projectId, days) {
     },
     {
       $group: {
-        _id: { workflow: '$workflowName', sha: '$commitSha' },
+        _id: { workflow: '$workflowName', sha: '$commitSha', runId: '$runId' },
         outcomes: { $addToSet: '$status' },
-        attempts: { $sum: 1 },
         lastRunAt: { $max: '$startedAt' },
       },
     },
     { $match: { outcomes: { $all: FINISHED } } },
+    // Several flaky runs on one commit still make it ONE flaky commit, so flakyCommits can never
+    // exceed totalCommits (which also counts distinct commits).
+    {
+      $group: {
+        _id: { workflow: '$_id.workflow', sha: '$_id.sha' },
+        lastRunAt: { $max: '$lastRunAt' },
+      },
+    },
     { $sort: { lastRunAt: -1 } },
     {
       $group: {

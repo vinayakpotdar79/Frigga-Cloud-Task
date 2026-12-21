@@ -38,10 +38,14 @@ export function parseWorkflowRun(payload) {
     throw ApiError.badRequest('Payload has an invalid run_attempt');
   }
 
-  const startedAt = new Date(run.run_started_at || run.created_at);
-  const completedAt = new Date(run.updated_at);
+  // ?? so an explicit null run_started_at still falls back to created_at.
+  const startedAt = toDate(run.run_started_at ?? run.created_at);
+  const completedAt = toDate(run.updated_at);
   if (Number.isNaN(startedAt.getTime()) || Number.isNaN(completedAt.getTime())) {
     throw ApiError.badRequest('Payload has invalid timestamps');
+  }
+  if (startedAt.getTime() > Date.now() + MAX_FUTURE_MS) {
+    throw ApiError.badRequest('Payload has a run_started_at more than 24 hours in the future');
   }
 
   const durationSec = Math.max(0, Math.round((completedAt - startedAt) / 1000));
@@ -50,15 +54,32 @@ export function parseWorkflowRun(payload) {
     runId: run.id,
     runAttempt,
     workflowName: run.name,
-    branch: run.head_branch || '',
+    branch: optionalString(run.head_branch, 'head_branch'),
     commitSha: run.head_sha,
-    event: run.event || '',
-    actor: run.actor?.login || '',
-    conclusion: run.conclusion || '',
+    event: optionalString(run.event, 'event'),
+    actor: optionalString(run.actor?.login, 'actor.login'),
+    conclusion: optionalString(run.conclusion, 'conclusion'),
     status: normaliseStatus(run.conclusion),
     startedAt,
     completedAt,
     durationSec,
-    htmlUrl: run.html_url || '',
+    htmlUrl: optionalString(run.html_url, 'html_url'),
   };
+}
+
+// Clock skew between GitHub and us is minutes, not days.
+const MAX_FUTURE_MS = 24 * 60 * 60 * 1000;
+
+// Only ISO strings count. new Date(null), new Date(0) and new Date(true) are all "valid" epoch
+// dates, which would store a 1970 run with a nonsense duration.
+function toDate(value) {
+  return typeof value === 'string' ? new Date(value) : new Date(NaN);
+}
+
+// Missing/null/empty becomes ''. Anything else must be a string, otherwise Mongoose throws a
+// CastError that surfaces as a 500.
+function optionalString(value, label) {
+  if (value == null || value === '') return '';
+  if (typeof value !== 'string') throw ApiError.badRequest(`Payload has an invalid ${label}`);
+  return value;
 }

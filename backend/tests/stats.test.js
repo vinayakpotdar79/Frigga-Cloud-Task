@@ -72,6 +72,22 @@ describe('GET stats/summary', () => {
     expect((await get('summary?days=30')).body.totalRuns).toBe(2);
   });
 
+  it('returns an "other" count so success + failure + cancelled + other equals totalRuns', async () => {
+    await addRun({ status: 'success' });
+    await addRun({ status: 'failure' });
+    await addRun({ status: 'cancelled' });
+    await addRun({ status: 'other' });
+    await addRun({ status: 'other' });
+
+    const { body } = await get('summary');
+    expect(body.other).toBe(2);
+    expect(body.success + body.failure + body.cancelled + body.other).toBe(body.totalRuns);
+  });
+
+  it('reports other: 0 when there are no runs', async () => {
+    expect((await get('summary')).body.other).toBe(0);
+  });
+
   it('rejects an invalid days value', async () => {
     expect((await get('summary?days=0')).status).toBe(400);
     expect((await get('summary?days=abc')).status).toBe(400);
@@ -180,6 +196,32 @@ describe('GET stats/flaky', () => {
     await addRun({ workflowName: 'CI', sha: 'shared', status: 'failure' });
     await addRun({ workflowName: 'Lint', sha: 'shared', status: 'success' });
     expect((await get('flaky')).body.flaky).toEqual([]);
+  });
+
+  it('does not count two different runs of the same commit as a re-run', async () => {
+    // e.g. a pull_request run failed and a later push run on the same sha passed: different runIds.
+    await addRun({ workflowName: 'CI', sha: 'same', status: 'failure', id: 400 });
+    await addRun({ workflowName: 'CI', sha: 'same', status: 'success', id: 401 });
+    expect((await get('flaky')).body.flaky).toEqual([]);
+  });
+
+  it('counts a commit once even when several of its runs were re-run, so flaky never exceeds total', async () => {
+    await addRun({ workflowName: 'CI', sha: 'busy', status: 'failure', attempt: 1, id: 500 });
+    await addRun({ workflowName: 'CI', sha: 'busy', status: 'success', attempt: 2, id: 500 });
+    await addRun({ workflowName: 'CI', sha: 'busy', status: 'failure', attempt: 1, id: 501 });
+    await addRun({ workflowName: 'CI', sha: 'busy', status: 'success', attempt: 2, id: 501 });
+    await addRun({ workflowName: 'CI', sha: 'calm', status: 'success', id: 502 });
+
+    const { flaky } = (await get('flaky')).body;
+    expect(flaky).toHaveLength(1);
+    expect(flaky[0]).toMatchObject({
+      workflow: 'CI',
+      flakyCommits: 1,
+      totalCommits: 2,
+      exampleCommits: ['busy'],
+    });
+    expect(flaky[0].flakyCommits).toBeLessThanOrEqual(flaky[0].totalCommits);
+    expect(flaky[0].flakyRate).toBe(50);
   });
 
   it('returns an empty list when nothing is flaky', async () => {

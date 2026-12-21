@@ -77,6 +77,22 @@ describe('POST /api/webhooks/github/:projectId', () => {
     expect(await Run.countDocuments()).toBe(0);
   });
 
+  it('answers 400, not 500, for a signed payload with a non-string head_branch', async () => {
+    const res = await sendWebhook(project, workflowRunPayload({ head_branch: { a: 1 } }));
+    expect(res.status).toBe(400);
+    expect(res.body.error.message).toMatch(/head_branch/);
+    expect(await Run.countDocuments()).toBe(0);
+  });
+
+  it('rejects a run that claims to have started in the far future (400) and stores nothing', async () => {
+    const res = await sendWebhook(
+      project,
+      workflowRunPayload({ run_started_at: '2999-01-01T00:00:00Z', updated_at: '2999-01-01T00:01:00Z' })
+    );
+    expect(res.status).toBe(400);
+    expect(await Run.countDocuments()).toBe(0);
+  });
+
   it('rejects a signed payload with no head_sha (400) and stores nothing', async () => {
     // JSON.stringify drops an undefined key, so head_sha is truly absent from the signed body.
     const res = await sendWebhook(project, workflowRunPayload({ head_sha: undefined }));

@@ -102,6 +102,73 @@ describe('parseWorkflowRun', () => {
     expect(parseWorkflowRun(workflowRunPayload({ run_attempt: 3 })).runAttempt).toBe(3);
   });
 
+  it.each([
+    ['head_branch', { head_branch: { a: 1 } }, /head_branch/],
+    ['event', { event: { a: 1 } }, /event/],
+    ['actor.login', { actor: { login: { a: 1 } } }, /actor\.login/],
+    ['conclusion', { conclusion: { a: 1 } }, /conclusion/],
+    ['html_url', { html_url: ['x'] }, /html_url/],
+    ['head_branch as a number', { head_branch: 5 }, /head_branch/],
+  ])('rejects a non-string %s with a 400, not a database cast error', (_label, override, message) => {
+    let error;
+    try {
+      parseWorkflowRun(workflowRunPayload(override));
+    } catch (e) {
+      error = e;
+    }
+    expect(error?.status).toBe(400);
+    expect(error.message).toMatch(message);
+  });
+
+  it('turns null or missing optional strings into empty strings', () => {
+    const parsed = parseWorkflowRun(
+      workflowRunPayload({
+        head_branch: null,
+        event: undefined,
+        conclusion: null,
+        html_url: '',
+        actor: null,
+      })
+    );
+    expect(parsed).toMatchObject({ branch: '', event: '', conclusion: '', htmlUrl: '', actor: '' });
+    expect(parsed.status).toBe('other');
+  });
+
+  it.each([
+    ['updated_at is null', { updated_at: null }],
+    ['updated_at is 0', { updated_at: 0 }],
+    ['updated_at is true', { updated_at: true }],
+    ['run_started_at is 0', { run_started_at: 0 }],
+    ['run_started_at is true', { run_started_at: true }],
+    ['run_started_at and created_at are both null', { run_started_at: null, created_at: null }],
+  ])('rejects timestamps that are not ISO strings (%s)', (_label, override) => {
+    expect(() => parseWorkflowRun(workflowRunPayload(override))).toThrow(/timestamps/);
+  });
+
+  it('falls back to created_at when run_started_at is null', () => {
+    const parsed = parseWorkflowRun(
+      workflowRunPayload({ run_started_at: null, created_at: '2026-01-10T10:01:00Z' })
+    );
+    expect(parsed.startedAt.toISOString()).toBe('2026-01-10T10:01:00.000Z');
+    expect(parsed.durationSec).toBe(90);
+  });
+
+  it('rejects a run_started_at more than 24 hours in the future, accepts a little skew', () => {
+    const hour = 3600 * 1000;
+    const at = (offset) => new Date(Date.now() + offset).toISOString();
+
+    expect(() =>
+      parseWorkflowRun(
+        workflowRunPayload({ run_started_at: at(25 * hour), updated_at: at(25 * hour + 60_000) })
+      )
+    ).toThrow(/future/);
+
+    const ok = parseWorkflowRun(
+      workflowRunPayload({ run_started_at: at(23 * hour), updated_at: at(23 * hour + 60_000) })
+    );
+    expect(ok.durationSec).toBe(60);
+  });
+
   it('never returns a negative duration', () => {
     const payload = workflowRunPayload({
       run_started_at: '2026-01-10T10:05:00Z',
